@@ -33,6 +33,18 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        // Fork: "Check for updates" follows the GitHub repository that built this APK, so a fork offers
+        // its own releases. Upstream releases share this app id and signing key, so installing one would
+        // silently replace the fork. Order: -PnoopUpdateRepo=owner/repo, then GITHUB_REPOSITORY (set by
+        // GitHub Actions), then upstream for local builds with neither.
+        val updateRepo = (project.findProperty("noopUpdateRepo") as String?)
+            ?: System.getenv("GITHUB_REPOSITORY")
+            ?: "ryanbr/noop"
+        require(Regex("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+").matches(updateRepo)) {
+            "noopUpdateRepo must look like owner/repo"
+        }
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     }
 
     signingConfigs {

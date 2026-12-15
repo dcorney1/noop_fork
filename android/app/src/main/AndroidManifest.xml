@@ -382,6 +382,19 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Fork-only: signed journal entries from another app (e.g. Home Assistant's
+             command_broadcast_intent). Exported because the sender is a different app; every
+             broadcast must carry an HMAC keyed from the self-hosted push token, and anything
+             unsigned, stale, replayed or for an unknown question is refused. See
+             docs/JOURNAL_INTENT.md. -->
+        <receiver
+            android:name="com.noop.journal.JournalIntentReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.noop.action.JOURNAL_ENTRY" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>
