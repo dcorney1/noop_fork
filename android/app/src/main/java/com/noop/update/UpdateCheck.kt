@@ -24,7 +24,8 @@ import java.net.URL
  */
 object UpdateCheck {
 
-    private const val ENDPOINT = "https://api.github.com/repos/ryanbr/noop/releases/latest"
+    // Fork: the repository is baked in at build time (see UPDATE_REPO in app/build.gradle.kts).
+    private val ENDPOINT = "https://api.github.com/repos/${com.noop.BuildConfig.UPDATE_REPO}/releases/latest"
 
     sealed interface Result {
         data class UpToDate(val version: String) : Result
