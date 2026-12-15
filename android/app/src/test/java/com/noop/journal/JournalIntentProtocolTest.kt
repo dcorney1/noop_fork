@@ -61,6 +61,34 @@ class JournalIntentProtocolTest {
         assertEquals(10L, command.tsMillis)
     }
 
+    @Test fun parsesWaterEntries() {
+        val add = JournalIntentProtocol.parse(
+            """{"v":1,"op":"water","day":"2026-12-15","ml":237,"id":"6f1c2a9e-4b7d-4c1e-9a3f-2d8e5b0c7a11","ts":5}""",
+        ) as JournalIntentProtocol.Command.Water
+        assertEquals(237, add.ml)
+        assertEquals("6f1c2a9e-4b7d-4c1e-9a3f-2d8e5b0c7a11", add.entryId)
+        val remove = JournalIntentProtocol.parse(
+            """{"v":1,"op":"water","day":"2026-12-15","ml":-237,"id":"abcdefgh","ts":6}""",
+        ) as JournalIntentProtocol.Command.Water
+        assertEquals(-237, remove.ml)
+        val bad = listOf(
+            """{"v":1,"op":"water","day":"2026-12-15","ml":0,"id":"abcdefgh","ts":1}""",
+            """{"v":1,"op":"water","day":"2026-12-15","ml":5001,"id":"abcdefgh","ts":1}""",
+            """{"v":1,"op":"water","day":"2026-12-15","ml":23.5,"id":"abcdefgh","ts":1}""",
+            """{"v":1,"op":"water","day":"2026-12-15","ml":237,"id":"short","ts":1}""",
+            """{"v":1,"op":"water","day":"2026-12-15","ml":237,"id":"bad id with spaces","ts":1}""",
+            """{"v":1,"op":"water","day":"2026-12-15","ml":237,"ts":1}""",
+            """{"v":1,"op":"water","day":"2026-12-15","ml":237,"id":"abcdefgh","question":"Q","ts":1}""",
+        )
+        for (raw in bad) {
+            try {
+                JournalIntentProtocol.parse(raw)
+                fail("accepted: $raw")
+            } catch (_: JournalIntentProtocol.InvalidPayload) {
+            }
+        }
+    }
+
     @Test fun refusesMalformedPayloads() {
         val bad = listOf(
             "not json",
