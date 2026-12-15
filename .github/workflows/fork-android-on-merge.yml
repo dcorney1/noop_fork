@@ -1,14 +1,16 @@
 # Fork-only: build the installable Android APK every time `main` changes, whether from a merged
-# pull request or a synced upstream update, and publish it on a rolling `android-latest`
-# pre-release that always holds just the newest build.
+# pull request or a synced upstream update, and publish it as this repository's latest release so
+# the app's own "Check for updates" (and its daily check) offers it.
+#
+# Each build gets its own version: upstream's versionName plus the workflow run number
+# (12.1.0 -> 12.1.0.7), stamped into the APK for this build only (nothing is committed), so the
+# app's version comparison sees every build as newer than the last. versionCode is raised by the
+# same run number so each build installs as an update over the one before.
 #
 # Android only, on an ubuntu runner, so it costs no macOS minutes (unlike fork-testing-build.yml,
 # which also builds the Mac and iOS apps). Same artifact as the other fork workflows: a
-# staging-release APK (`com.noop.whoop.staging`) signed with the committed fork-debug.keystore, so it
-# installs as an update over an existing build from this fork or from upstream's releases.
-#
-# Pre-releases are ignored by the in-app "Check for updates" (it reads releases/latest), so this
-# never prompts the phone; download the APK from the release page.
+# staging-release APK (`com.noop.whoop.staging`) signed with the committed fork-debug.keystore.
+# The three newest builds are kept; older ones are deleted with their tags.
 name: Android build on merge (fork)
 
 on:
@@ -42,30 +44,50 @@ jobs:
       - uses: gradle/actions/wrapper-validation@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
+      - name: Stamp this build's version
+        id: version
+        run: |
+          set -euo pipefail
+          GRADLE=app/build.gradle.kts
+          BASE=$(grep -m1 'versionName = "' "$GRADLE" | sed -E 's/.*"([^"]+)".*/\1/')
+          CODE=$(grep -m1 'versionCode = ' "$GRADLE" | sed -E 's/.*versionCode = ([0-9]+).*/\1/')
+          VER="${BASE}.${GITHUB_RUN_NUMBER}"
+          sed -i -E "s/versionName = \"[^\"]+\"/versionName = \"${VER}\"/" "$GRADLE"
+          sed -i -E "s/versionCode = [0-9]+/versionCode = $((CODE + GITHUB_RUN_NUMBER))/" "$GRADLE"
+          grep -q "versionName = \"${VER}\"" "$GRADLE"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Building ${VER} (versionCode $((CODE + GITHUB_RUN_NUMBER)))"
+
       - name: Build staging-release APK
         run: ./gradlew assembleFullRelease -PstagingRelease
 
-      - name: Publish to the android-latest pre-release
+      - name: Publish as the latest release
         env:
           GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.version.outputs.ver }}
         run: |
           set -euo pipefail
-          TAG="android-latest"
-          VER=$(grep -m1 'versionName = "' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v${VER}"
           SHA="${GITHUB_SHA:0:7}"
-          APK="NOOP-android-v${VER}-${SHA}.apk"
+          APK="NOOP-android-v${VER}.apk"
           cp app/build/outputs/apk/full/release/*.apk "$APK"
-
-          # Recreate the release so its tag points at the commit just built and only one APK is listed.
-          # A missing release is the normal first-run case; any other failure stops the job here.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
-          fi
           {
-            echo "Android build of \`${SHA}\` on \`main\`, $(date -u '+%Y-%m-%d %H:%M UTC')."
+            echo "Android build ${VER} of \`${SHA}\` on \`main\`: $(git log -1 --format=%s)"
             echo
-            echo "Install \`${APK}\`. It updates an existing NOOP install in place (app id \`com.noop.whoop.staging\`)"
-            echo "and keeps your data. Back up first (Backup & Sync) if you are installing over a build from elsewhere."
+            echo "Install \`${APK}\`. It updates an existing NOOP install in place (app id"
+            echo "\`com.noop.whoop.staging\`) and keeps your data."
           } > notes.md
-          gh release create "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" --prerelease \
-            --target "$GITHUB_SHA" --title "Android latest (${VER}, ${SHA})" --notes-file notes.md
+          gh release create "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "NOOP ${VER}" --notes-file notes.md --latest
+
+          # Tidy up: the rolling pre-release an earlier version of this workflow made, and all but the
+          # three newest builds. Four-part tags (v1.2.3.4) are only ever created by this workflow.
+          if gh release view android-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete android-latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          fi
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$"))]
+                  | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+            while read -r old; do
+              gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            done
