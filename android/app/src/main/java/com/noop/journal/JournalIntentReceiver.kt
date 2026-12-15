@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.noop.NoopApplication
+import com.noop.analytics.HydrationStore
 import com.noop.data.JournalEntry
 import com.noop.push.SelfHostedPushSettings
 import com.noop.ui.JOURNAL_DEVICE_ID
@@ -15,6 +16,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 
 /**
  * Fork-only: accepts signed journal entries by broadcast (see [JournalIntentProtocol]). Built for the
@@ -23,7 +27,8 @@ import kotlinx.coroutines.launch
  *
  * Answers are written exactly like a tap in Insights: under the native `noop-journal` source and
  * the verbatim question text NOOP already knows. Unknown questions are refused, so a typo in an
- * automation cannot invent a new behaviour; add the question in NOOP first.
+ * automation cannot invent a new behaviour; add the question in NOOP first. Water entries are added
+ * to (or removed from) the Hydration tracker exactly like a tap on its screen.
  */
 class JournalIntentReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -76,6 +81,8 @@ internal object JournalIntentHandler {
         JournalIntentProtocol.freshness(command.tsMillis, nowMillis)?.let { return it }
 
         val repo = (context.applicationContext as NoopApplication).repository
+        if (command is JournalIntentProtocol.Command.Water) return applyWater(context, repo, command, nowMillis)
+        command as JournalIntentProtocol.Command.Journal
         val imported = repo.journal(IMPORTED_JOURNAL_SOURCE, ALL_FROM, ALL_TO).map { it.question }.distinct()
         val native = repo.journal(JOURNAL_DEVICE_ID, ALL_FROM, ALL_TO).map { it.question }.distinct()
         val items = resolveJournalItems(imported, loadJournalCatalogItems(context), includeHidden = true)
@@ -118,6 +125,27 @@ internal object JournalIntentHandler {
         return null
     }
 
+    /**
+     * Add or remove water on the Hydration tracker, exactly as a tap on its screen does (the hand-logged
+     * row, in ml). Entries are additive, so they are de-duplicated by entry id rather than ordered by
+     * timestamp: two entries delivered out of order both count, a repeated one counts once.
+     */
+    private suspend fun applyWater(
+        context: Context,
+        repo: com.noop.data.WhoopRepository,
+        command: JournalIntentProtocol.Command.Water,
+        nowMillis: Long,
+    ): JournalIntentProtocol.Rejection? {
+        val seen = WaterEntryLedger(context)
+        if (seen.contains(command.entryId)) return JournalIntentProtocol.Rejection.REPLAYED
+        // HydrationStore files an entry under the local day containing a timestamp; midday of the
+        // requested day lands on that day in any zone the phone may be in.
+        val ts = LocalDate.parse(command.day).atTime(LocalTime.NOON).atZone(ZoneId.systemDefault()).toEpochSecond()
+        if (command.ml > 0) HydrationStore.log(repo, command.ml, ts) else HydrationStore.remove(repo, -command.ml, ts)
+        seen.record(command.entryId, nowMillis)
+        return null
+    }
+
     private const val ALL_FROM = "0000-01-01"
     private const val ALL_TO = "9999-12-31"
 }
@@ -138,6 +166,24 @@ internal class JournalIntentGuard(context: Context) {
 
     private companion object {
         const val PREFS = "journal_intent_guard"
+    }
+}
+
+/** Water entry ids already applied, kept for twice the freshness window (older ones are refused anyway). */
+internal class WaterEntryLedger(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun contains(entryId: String): Boolean = prefs.contains(entryId)
+
+    fun record(entryId: String, nowMillis: Long) {
+        val horizon = nowMillis - 2 * JournalIntentProtocol.MAX_AGE_MS
+        val editor = prefs.edit()
+        prefs.all.forEach { (k, v) -> if (v is Long && v < horizon) editor.remove(k) }
+        editor.putLong(entryId, nowMillis).commit()
+    }
+
+    private companion object {
+        const val PREFS = "journal_intent_water_ids"
     }
 }
 

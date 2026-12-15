@@ -1,8 +1,9 @@
-# Journal entries by broadcast (fork-only, Android)
+# Journal and hydration entries by broadcast (fork-only, Android)
 
 This fork lets another app on the phone write NOOP journal answers through a signed Android
 broadcast. It exists so Home Assistant (through its companion app's `command_broadcast_intent`)
-can log or clear journal answers, while NOOP stays the single source of truth. Every accepted
+can log or clear journal answers and add water to the Hydration tracker, while NOOP stays the single
+source of truth. Every accepted
 change is pushed back to the self-hosted receiver about ten seconds later, so the receiver's copy
 follows NOOP.
 
@@ -34,6 +35,18 @@ Payload:
 {"v":1,"op":"set","day":"2026-12-15","question":"Did you use a sauna?","yes":true,"value":null,"notes":"20 min","ts":1765800000000}
 {"v":1,"op":"delete","day":"2026-12-15","question":"Did you use a sauna?","ts":1765800000000}
 ```
+
+Water on the Hydration tracker (needs **Settings → Hydration tracking** on in NOOP):
+
+```json
+{"v":1,"op":"water","day":"2026-12-15","ml":237,"id":"6f1c2a9e-4b7d-4c1e-9a3f-2d8e5b0c7a11","ts":1765800000000}
+```
+
+- `ml` is a whole number of millilitres, positive to add and negative to remove (at most 5000 either
+  way). It is applied to the hand-logged hydration total exactly like a tap on NOOP's Hydration screen.
+- `id` (8-64 letters, digits or dashes) must be unique per entry. Hydration is additive, so entries are
+  de-duplicated by `id` instead of ordered by `ts`: a repeated entry counts once, and two entries
+  delivered out of order both count.
 
 - `day` is the journal day (`YYYY-MM-DD`), the same day Insights shows the answer under.
 - `yes` is required for `set`. `value` is only for numeric items and implies `yes: true`.

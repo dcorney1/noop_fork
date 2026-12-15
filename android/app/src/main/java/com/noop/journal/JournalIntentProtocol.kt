@@ -34,6 +34,7 @@ object JournalIntentProtocol {
     const val MAX_PAYLOAD_CHARS = 4_096
     const val MAX_QUESTION_CHARS = 300
     const val MAX_NOTES_CHARS = 1_000
+    const val MAX_WATER_ML = 5_000
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
     const val MAX_FUTURE_SKEW_MS = 10L * 60 * 1000
     private const val KEY_LABEL = "noop-journal-intent/v1"
@@ -41,8 +42,12 @@ object JournalIntentProtocol {
     /** What a valid payload asks for. [notesPresent] distinguishes "leave notes alone" from "clear". */
     sealed interface Command {
         val day: String
-        val question: String
         val tsMillis: Long
+
+        /** A journal answer: carries the question it is for. */
+        sealed interface Journal : Command {
+            val question: String
+        }
 
         data class Set(
             override val day: String,
@@ -52,12 +57,23 @@ object JournalIntentProtocol {
             val numericValue: Double?,
             val notesPresent: Boolean,
             val notes: String?,
-        ) : Command
+        ) : Journal
 
         data class Delete(
             override val day: String,
             override val question: String,
             override val tsMillis: Long,
+        ) : Journal
+
+        /**
+         * Add ([ml] > 0) or remove ([ml] < 0) water on the Hydration tracker for [day]. Hydration is
+         * additive, so each entry carries a unique [entryId] and is applied at most once.
+         */
+        data class Water(
+            override val day: String,
+            override val tsMillis: Long,
+            val ml: Int,
+            val entryId: String,
         ) : Command
     }
 
@@ -95,6 +111,9 @@ object JournalIntentProtocol {
      * `op` is `set` or `delete`. For `set`, `yes` is required; `value` (finite number) and `notes`
      * are optional, and an absent `notes` leaves any existing note untouched. `delete` takes only
      * `v`, `op`, `day`, `question` and `ts`.
+     *
+     * `op` `water` adds to (or, with a negative `ml`, removes from) the Hydration tracker:
+     * `{"v":1,"op":"water","day":"2026-12-15","ml":237,"id":"<unique entry id>","ts":1765800000000}`.
      */
     fun parse(payload: String): Command {
         if (payload.length > MAX_PAYLOAD_CHARS) throw InvalidPayload("payload too long")
@@ -110,6 +129,7 @@ object JournalIntentProtocol {
         val allowed = when (op) {
             "set" -> setOf("v", "op", "day", "question", "yes", "value", "notes", "ts")
             "delete" -> setOf("v", "op", "day", "question", "ts")
+            "water" -> setOf("v", "op", "day", "ml", "id", "ts")
             else -> throw InvalidPayload("unknown op")
         }
         if (!allowed.containsAll(members)) throw InvalidPayload("unexpected member")
@@ -121,11 +141,20 @@ object JournalIntentProtocol {
         } catch (_: DateTimeParseException) {
             throw InvalidPayload("day is not a calendar date")
         }
+        val ts = wholeNumber(obj.opt("ts")) ?: throw InvalidPayload("ts must be an integer (ms)")
+        if (ts <= 0) throw InvalidPayload("ts must be positive")
+
+        if (op == "water") {
+            val ml = wholeNumber(obj.opt("ml")) ?: throw InvalidPayload("ml must be an integer")
+            if (ml == 0L || ml !in -MAX_WATER_ML..MAX_WATER_ML) throw InvalidPayload("ml out of range")
+            val id = obj.opt("id") as? String ?: throw InvalidPayload("id must be a string")
+            if (!id.matches(ENTRY_ID)) throw InvalidPayload("id must be 8-64 letters, digits or dashes")
+            return Command.Water(day, ts, ml.toInt(), id)
+        }
+
         val question = (obj.opt("question") as? String)?.trim()
             ?: throw InvalidPayload("question must be a string")
         if (question.isEmpty() || question.length > MAX_QUESTION_CHARS) throw InvalidPayload("question length")
-        val ts = wholeNumber(obj.opt("ts")) ?: throw InvalidPayload("ts must be an integer (ms)")
-        if (ts <= 0) throw InvalidPayload("ts must be positive")
 
         if (op == "delete") return Command.Delete(day, question, ts)
 
@@ -181,4 +210,5 @@ object JournalIntentProtocol {
 
     private val HEX_64 = Regex("[0-9a-f]{64}")
     private val DAY = Regex("\\d{4}-\\d{2}-\\d{2}")
+    private val ENTRY_ID = Regex("[A-Za-z0-9-]{8,64}")
 }
